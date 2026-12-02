@@ -558,6 +558,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		UseTimeSeconds:   int(consumedTime),
 		IsStream:         info.IsStream,
 		Group:            info.UsingGroup,
+		SkipDailyTask:    true,
 		Other:            other,
 	})
 	common.SysLog(common.LogText("testing channel #%d, response: \n%s", channel.Id, string(respBody)))

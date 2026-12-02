@@ -335,12 +335,18 @@ type RecordConsumeLogParams struct {
 	IsStream         bool              `json:"is_stream"`
 	Group            string            `json:"group"`
 	Other            *LogOther         `json:"other"`
+	// SkipDailyTask 为 true 时不计入日常任务用量统计。
+	// 渠道测试等非真实调用场景必须置为 true，否则会污染被测账号的任务进度。
+	SkipDailyTask bool `json:"skip_daily_task"`
 }
 
 func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) {
 	// Request plugin report hooks read what the request settled, whether or
 	// not consume logs are kept.
 	common.SetContextKey(c, constant.ContextKeyConsumeLog, &params)
+	// 日常任务用量统计与消费日志开关无关：
+	// 即使关闭了消费日志，任务进度也必须继续累计，否则用户会看不到任何进展。
+	recordDailyTaskUsage(c, userId, params)
 	if !common.LogConsumeEnabled {
 		return
 	}

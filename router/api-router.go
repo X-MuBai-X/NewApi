@@ -173,6 +173,31 @@ func SetApiRouter(router *gin.Engine) {
 			}
 		}
 
+		// Daily task reward center (user facing)
+		dailyTaskRoute := apiRouter.Group("/daily_task")
+		dailyTaskRoute.Use(middleware.UserAuth())
+		{
+			dailyTaskRoute.GET("/status", controller.GetDailyTaskStatus)
+			dailyTaskRoute.GET("/history", controller.GetDailyTaskHistory)
+			dailyTaskRoute.GET("/rules", controller.GetDailyTaskRules)
+		}
+
+		// Daily task administration (task catalog, ledgers, budget monitoring)
+		dailyTaskAdminRoute := apiRouter.Group("/daily_task/admin")
+		dailyTaskAdminRoute.Use(middleware.AdminAuth())
+		{
+			dailyTaskAdminRoute.GET("/catalog", controller.AdminListDailyTaskCatalog)
+			dailyTaskAdminRoute.PUT("/tasks/:task_id", controller.AdminUpdateDailyTask)
+			dailyTaskAdminRoute.POST("/catalog/sync", controller.AdminResetDailyTaskCatalog)
+			dailyTaskAdminRoute.GET("/grants", controller.AdminListDailyTaskGrants)
+			dailyTaskAdminRoute.GET("/overview", controller.AdminGetDailyTaskOverview)
+			dailyTaskAdminRoute.GET("/budgets", controller.AdminListDailyTaskBudgets)
+			dailyTaskAdminRoute.GET("/settings", controller.AdminDailyTaskSettings)
+			dailyTaskAdminRoute.POST("/cost/preview", controller.AdminPreviewDailyTaskCost)
+			dailyTaskAdminRoute.POST("/invite/revoke", controller.AdminRevokeDailyTaskInvite)
+			dailyTaskAdminRoute.POST("/cleanup", controller.AdminCleanupDailyTaskHistory)
+		}
+
 		// Subscription billing (plans, purchase, admin management)
 		subscriptionRoute := apiRouter.Group("/subscription")
 		subscriptionRoute.Use(middleware.UserAuth())
