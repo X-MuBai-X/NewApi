@@ -578,6 +578,7 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 	var logPlanTitle string
 	var logMoney float64
 	var logPaymentMethod string
+	var logTradeNo string
 	var upgradeGroup string
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		var order SubscriptionOrder
@@ -631,6 +632,7 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 		logPlanTitle = plan.Title
 		logMoney = order.Money
 		logPaymentMethod = order.PaymentMethod
+		logTradeNo = order.TradeNo
 		return nil
 	})
 	if err != nil {
@@ -638,6 +640,12 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 	}
 	if upgradeGroup != "" && logUserId > 0 {
 		refreshSubscriptionUserGroupCache(logUserId, common.LogText("subscription payment completion"))
+	}
+	// 订阅支付会写入一条成功的充值记录（额度走订阅），据此判定"首笔支付"并触发 T13。
+	if logUserId > 0 && logTradeNo != "" {
+		if topUp := GetTopUpByTradeNo(logTradeNo); topUp != nil {
+			triggerInviteRewardAfterTopup(topUp)
+		}
 	}
 	if logUserId > 0 {
 		RecordLog(logUserId, LogTypeTopup, common.NewMessage("Subscription purchased, plan: {{plan}}, payment amount: {{amount}}, payment method: {{method}}", map[string]any{

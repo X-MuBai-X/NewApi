@@ -23,6 +23,7 @@ import {
   CreditCard,
   FileText,
   FlaskConical,
+  Gift,
   Key,
   LayoutDashboard,
   ListTodo,
@@ -31,6 +32,7 @@ import {
   Radio,
   ServerCog,
   Settings,
+  Settings2,
   ShieldCheck,
   Ticket,
   User,
@@ -117,6 +119,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             icon: Wallet,
           },
           {
+            title: t('Daily Tasks'),
+            url: '/daily-task',
+            icon: Gift,
+          },
+          {
             title: t('Profile'),
             url: '/profile',
             icon: User,
@@ -156,6 +163,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Subscriptions'),
             url: '/subscriptions',
             icon: CreditCard,
+          },
+          {
+            title: t('Daily Task Settings'),
+            url: '/daily-task-admin',
+            icon: Settings2,
           },
           {
             title: t('System Info'),

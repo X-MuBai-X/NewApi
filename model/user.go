@@ -796,6 +796,8 @@ func (user *User) Update(updatePassword bool) error {
 	}); err != nil {
 		return err
 	}
+	// 资料变更后评估 T12（完善账号资料，终身一次）
+	TriggerDailyTaskProfileReward(user.Id)
 	if err := updateUserCache(*user); err != nil {
 		return err
 	}

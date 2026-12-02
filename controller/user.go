@@ -714,6 +714,8 @@ func UpdateUser(c *gin.Context) {
 			return
 		}
 	}
+	// 资料变更后评估 T12（完善账号资料，终身一次）
+	model.TriggerDailyTaskProfileReward(updatedUser.Id)
 	if updatedUser.AuthVersion > originUser.AuthVersion {
 		if _, err := model.RevokeAllUserSessions(updatedUser.Id, "admin_user_update"); err != nil {
 			common.ApiError(c, err)

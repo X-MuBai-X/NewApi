@@ -364,6 +364,13 @@ func migrateDB() error {
 		&TwoFA{},
 		&TwoFABackupCode{},
 		&Checkin{},
+		&DailyTaskDefinition{},
+		&DailyTaskTier{},
+		&DailyTaskUsage{},
+		&DailyTaskModelUsage{},
+		&DailyTaskProgress{},
+		&DailyTaskGrant{},
+		&DailyTaskBudget{},
 		&SubscriptionOrder{},
 		&UserSubscription{},
 		&SubscriptionPreConsumeRecord{},
@@ -388,6 +395,12 @@ func migrateDB() error {
 	}
 	if err := InitializeExternalIdentityClaims(); err != nil {
 		return err
+	}
+	// 日常任务目录：只补齐缺失的任务，不覆盖后台已编辑的配置；多节点部署时由主节点执行。
+	if common.IsMasterNode {
+		if err := InitDailyTaskDefinitions(); err != nil {
+			return fmt.Errorf("initialize daily task definitions: %w", err)
+		}
 	}
 	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 		if err := ensureSubscriptionPlanTableSQLite(); err != nil {

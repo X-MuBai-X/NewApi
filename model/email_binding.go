@@ -146,6 +146,8 @@ func CompleteEmailBinding(identity AuthSessionIdentity, token, email, newCode, o
 	if err != nil {
 		return nil, err
 	}
+	// 绑定邮箱是 T12（完善账号资料）的达成路径之一，事务提交后再评估
+	TriggerDailyTaskProfileReward(identity.UserID)
 	return state, verificationError
 }
 
