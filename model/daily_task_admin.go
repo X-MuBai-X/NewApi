@@ -86,7 +86,7 @@ func UpdateDailyTaskDefinition(def *DailyTaskDefinition, tiers []*DailyTaskTier)
 	if err := ValidateDailyTaskTiers(tiers); err != nil {
 		return err
 	}
-	return DB.Transaction(func(tx *gorm.DB) error {
+	err := DB.Transaction(func(tx *gorm.DB) error {
 		now := common.GetTimestamp()
 		res := tx.Model(&DailyTaskDefinition{}).Where("task_id = ?", def.TaskId).
 			Updates(map[string]any{
@@ -121,6 +121,9 @@ func UpdateDailyTaskDefinition(def *DailyTaskDefinition, tiers []*DailyTaskTier)
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
 	// 目录已变更：立刻让前台的任务目录缓存失效，
 	// 否则后台保存后前台最长 30 秒仍在读旧配置。
 	InvalidateDailyTaskCatalog()
