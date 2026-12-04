@@ -1,0 +1,32 @@
+# Private deployment unit for the New API gateway.
+#
+# Install:
+#   sudo cp deploy/new-api.service /etc/systemd/system/new-api.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now new-api
+#
+# The service reads its configuration from /opt/new-api/.env, which must be
+# owned by root and readable by the service account only.
+[Unit]
+Description=New API - LLM gateway and token platform
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/new-api
+EnvironmentFile=/opt/new-api/.env
+ExecStart=/opt/new-api/new-api --port 3000 --log-dir /opt/new-api/logs
+Restart=always
+RestartSec=5
+LimitNOFILE=65535
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/new-api
+
+[Install]
+WantedBy=multi-user.target
