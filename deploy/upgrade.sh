@@ -6,10 +6,18 @@
 # passed the configuration preflight check against the target .env file.
 # A failed health check restores the previous binary, .env and service state.
 #
+# The database backup is taken before the service is stopped. The dump client
+# is resolved in this order:
+#   1. mysqldump on the host
+#   2. the mysqldump of the MySQL container that publishes the database port,
+#      which always matches the server version
+# The dump is verified against the live database before the upgrade proceeds.
+#
 # Usage:
 #   ./upgrade.sh --binary /opt/new-api/new-api.new [--env-file /opt/new-api/.env]
 #                [--keep 5] [--service new-api] [--health-url http://127.0.0.1:3000/api/status]
-#                [--min-free-mb 2048] [--dry-run]
+#                [--min-free-mb 2048] [--db-container <name>] [--skip-db-dump]
+#                [--backup-only] [--dry-run]
 #
 set -Eeuo pipefail
 
@@ -24,10 +32,21 @@ HEALTH_ATTEMPTS=${HEALTH_ATTEMPTS:-30}
 HEALTH_INTERVAL=${HEALTH_INTERVAL:-2}
 HEALTH_STREAK=${HEALTH_STREAK:-3}
 DRY_RUN=${DRY_RUN:-0}
+BACKUP_ONLY=${BACKUP_ONLY:-0}
+SKIP_DB_DUMP=${SKIP_DB_DUMP:-0}
+DB_CONTAINER=${DB_CONTAINER:-}
 
 STAGE_DIR=""
 BACKUP_DIR=""
 UPGRADE_IN_PROGRESS=0
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+if [ ! -f "$SCRIPT_DIR/lib-db.sh" ]; then
+	printf '[upgrade] ERROR: lib-db.sh is missing next to this script (%s)\n' "$SCRIPT_DIR" >&2
+	exit 1
+fi
+# shellcheck source=lib-db.sh
+. "$SCRIPT_DIR/lib-db.sh"
 
 log() {
 	printf '[upgrade] %s\n' "$*"
@@ -58,7 +77,23 @@ on_error() {
 trap on_error ERR
 
 usage() {
-	sed -n '3,14p' "$0"
+	cat <<'USAGE'
+Usage:
+  ./upgrade.sh --binary <path> [options]
+
+Options:
+  --binary <path>        the new binary to deploy (required unless --dry-run is not used)
+  --env-file <path>      the .env file to validate and back up (default: $APP_DIR/.env)
+  --service <name>       the systemd service to restart (default: new-api)
+  --app-dir <path>       the deployment directory (default: /opt/new-api)
+  --keep <n>             how many rollback points to keep (default: 5)
+  --health-url <url>     the health endpoint (default: http://127.0.0.1:<PORT>/api/status)
+  --min-free-mb <n>      the free disk space required on the deployment volume (default: 2048)
+  --db-container <name>  the MySQL container to take the dump from (default: auto detect)
+  --skip-db-dump         do not back up the database
+  --backup-only          write a backup point and verify it, without replacing the binary
+  --dry-run              run the configuration preflight only, change nothing
+USAGE
 }
 
 while [ $# -gt 0 ]; do
@@ -91,8 +126,16 @@ while [ $# -gt 0 ]; do
 		MIN_FREE_MB=$2
 		shift 2
 		;;
-	--dry-run)
-		DRY_RUN=1
+	--db-container)
+		DB_CONTAINER=$2
+		shift 2
+		;;
+	--skip-db-dump)
+		SKIP_DB_DUMP=1
+		shift
+		;;
+	--backup-only)
+		BACKUP_ONLY=1
 		shift
 		;;
 	-h | --help)
@@ -106,94 +149,171 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(id -u)" -eq 0 ] || fail "this script must run as root"
-[ -n "$NEW_BINARY" ] || fail "--binary is required"
-[ -f "$NEW_BINARY" ] || fail "binary not found: $NEW_BINARY"
-[ -f "$ENV_FILE" ] || ENV_FILE=$APP_DIR/.env
+[ -n "$ENV_FILE" ] || ENV_FILE=$APP_DIR/.env
 [ -f "$ENV_FILE" ] || fail "env file not found: $ENV_FILE"
-[ -x "$NEW_BINARY" ] || fail "binary is not executable: $NEW_BINARY"
+if [ "$BACKUP_ONLY" != "1" ] && [ "$DRY_RUN" != "1" ]; then
+	[ -n "$NEW_BINARY" ] || fail "--binary is required"
+	[ -f "$NEW_BINARY" ] || fail "binary not found: $NEW_BINARY"
+	[ -x "$NEW_BINARY" ] || fail "binary is not executable: $NEW_BINARY"
+fi
 
 free_mb=$(df -Pm "$APP_DIR" | awk 'NR == 2 { print $4 }')
 if [ -z "$free_mb" ] || [ "$free_mb" -lt "$MIN_FREE_MB" ]; then
 	fail "less than ${MIN_FREE_MB}MB free on $APP_DIR (${free_mb:-unknown}MB); free disk space before upgrading"
 fi
 
+# The database helpers live in lib-db.sh, which this script sources above.
+# verify_db_dump checks that the dump is a usable MySQL dump of the database.
+verify_db_dump() {
+	local dump=$1 size dumped_tables source_tables
+	[ -s "$dump" ] || {
+		log "ERROR: the database dump is empty"
+		return 1
+	}
+	size=$(du -h "$dump" | cut -f1)
+	if ! head -c 8192 "$dump" | grep -qiE 'mysql dump|CREATE TABLE|^SET '; then
+		log "ERROR: the database dump does not look like a MySQL dump"
+		return 1
+	fi
+	dumped_tables=$(grep -c '^CREATE TABLE' "$dump" || true)
+	if [ -z "$DB_CLIENT_QUERY_TOOL" ]; then
+		log "database dump written ($size, $dumped_tables tables)"
+		return 0
+	fi
+	source_tables=$(db_mysql_query "select count(*) from information_schema.tables where table_schema = '$DB_CLIENT_DATABASE' and table_type = 'BASE TABLE'" 2>/dev/null || true)
+	source_tables=${source_tables%%$'\n'*}
+	if [ -z "$source_tables" ]; then
+		log "database dump written ($size, $dumped_tables tables)"
+		return 0
+	fi
+	if [ "$source_tables" != "$dumped_tables" ]; then
+		log "ERROR: the dump holds $dumped_tables tables but the database holds $source_tables"
+		return 1
+	fi
+	log "database dump verified ($size, $dumped_tables tables)"
+	return 0
+}
+
+# dump_database writes the database backup into the backup point and verifies it.
+dump_database() {
+	local dsn out
+	if [ "$SKIP_DB_DUMP" = "1" ]; then
+		log "the database backup was skipped on request"
+		return 0
+	fi
+	dsn=$(grep -E '^[[:space:]]*SQL_DSN=' "$ENV_FILE" 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d "\"'" || true)
+	if [ -z "$dsn" ]; then
+		log "SQL_DSN is not set, skipping the database backup"
+		return 0
+	fi
+	if ! resolve_db_client "$dsn"; then
+		log "WARNING: no usable mysqldump was found for SQL_DSN, skipping the database backup"
+		return 0
+	fi
+	out="$BACKUP_DIR/db.sql"
+	if [ -n "$DB_CLIENT_QUERY_TOOL" ]; then
+		if db_table_row_counts > "$BACKUP_DIR/db-rows.tsv" 2>/dev/null; then
+			log "row count snapshot written to $BACKUP_DIR/db-rows.tsv"
+		fi
+	fi
+	log "dumping the database $DB_CLIENT_DATABASE with the $DB_CLIENT_MODE client ($DB_CLIENT_DUMP_TOOL)"
+	if ! db_mysqldump "$out"; then
+		log "ERROR: the database dump failed"
+		if [ -f "$out.err" ]; then
+			cat "$out.err" >&2
+		fi
+		return 1
+	fi
+	if ! verify_db_dump "$out"; then
+		return 1
+	fi
+	return 0
+}
+
+# prune_rollback_points keeps the newest KEEP backup points and drops the rest.
+prune_rollback_points() {
+	if [ "$KEEP" -le 0 ]; then
+		return 0
+	fi
+	local rollback_dirs remove_count i
+	mapfile -t rollback_dirs < <(find "$APP_DIR/rollback" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort)
+	if [ "${#rollback_dirs[@]}" -le "$KEEP" ]; then
+		return 0
+	fi
+	remove_count=$(( ${#rollback_dirs[@]} - KEEP ))
+	for ((i = 0; i < remove_count; i++)); do
+		log "removing the old rollback point ${rollback_dirs[$i]}"
+		rm -rf "${rollback_dirs[$i]}"
+	done
+	return 0
+}
+
 # ---------------------------------------------------------------------------
 # Step 1: configuration preflight against the target .env file.
 # The staged copy runs in its own directory so that it loads exactly the .env
 # that will be used in production and never touches the running instance.
 # ---------------------------------------------------------------------------
-STAGE_DIR=$(mktemp -d "$APP_DIR/.preflight.XXXXXX")
-install -m 0755 "$NEW_BINARY" "$STAGE_DIR/new-api"
-cp -p "$ENV_FILE" "$STAGE_DIR/.env"
-chmod 0600 "$STAGE_DIR/.env"
+if [ "$BACKUP_ONLY" = "1" ]; then
+	# There is no new binary to validate, so the configuration of the running
+	# one is reported instead. A failure is reported but does not stop the
+	# backup: the operator asked for a backup, not for a configuration fix.
+	STAGE_DIR=$(mktemp -d "$APP_DIR/.preflight.XXXXXX")
+	if [ -f "$APP_DIR/new-api" ]; then
+		install -m 0755 "$APP_DIR/new-api" "$STAGE_DIR/new-api"
+		cp -p "$ENV_FILE" "$STAGE_DIR/.env"
+		chmod 0600 "$STAGE_DIR/.env"
+		log "checking the configuration of the running binary with $ENV_FILE"
+		if ! (cd "$STAGE_DIR" && ./new-api --check-config --check-config-probe); then
+			log "WARNING: the running configuration did not pass the preflight check"
+		fi
+	fi
+	cleanup
+	STAGE_DIR=""
+else
+	STAGE_DIR=$(mktemp -d "$APP_DIR/.preflight.XXXXXX")
+	install -m 0755 "$NEW_BINARY" "$STAGE_DIR/new-api"
+	cp -p "$ENV_FILE" "$STAGE_DIR/.env"
+	chmod 0600 "$STAGE_DIR/.env"
 
-log "running configuration preflight with $ENV_FILE"
-if ! (cd "$STAGE_DIR" && ./new-api --check-config --check-config-probe); then
-	fail "configuration preflight failed; the running service was not touched"
-fi
-log "configuration preflight passed"
-cleanup
-STAGE_DIR=""
+	log "running configuration preflight with $ENV_FILE"
+	if ! (cd "$STAGE_DIR" && ./new-api --check-config --check-config-probe); then
+		fail "configuration preflight failed; the running service was not touched"
+	fi
+	log "configuration preflight passed"
+	cleanup
+	STAGE_DIR=""
 
-if [ "$DRY_RUN" = "1" ]; then
-	log "dry run finished, nothing was changed"
-	exit 0
+	if [ "$DRY_RUN" = "1" ]; then
+		log "dry run finished, nothing was changed"
+		exit 0
+	fi
 fi
 
 # ---------------------------------------------------------------------------
-# Step 2: backup the current binary, .env and (best effort) the database.
+# Step 2: back up the current binary, the .env and the database.
 # ---------------------------------------------------------------------------
 timestamp=$(date +%Y%m%d-%H%M%S)
 BACKUP_DIR=$APP_DIR/rollback/$timestamp
 mkdir -p "$BACKUP_DIR"
-cp -a "$APP_DIR/new-api" "$BACKUP_DIR/new-api.old"
+if [ -f "$APP_DIR/new-api" ]; then
+	cp -a "$APP_DIR/new-api" "$BACKUP_DIR/new-api.old"
+fi
 cp -a "$ENV_FILE" "$BACKUP_DIR/.env.old"
 log "backup written to $BACKUP_DIR"
 
-dump_database() {
-	local dsn credentials address host port database user password
-	if ! command -v mysqldump >/dev/null 2>&1; then
-		log "mysqldump is not installed, skipping the database dump"
-		return 0
-	fi
-	dsn=$(grep -E '^[[:space:]]*SQL_DSN=' "$ENV_FILE" 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d "\"'" || true)
-	case "$dsn" in
-	*@tcp\(*)
-		;;
-	*)
-		log "SQL_DSN is not a MySQL DSN, skipping the database dump"
-		return 0
-		;;
-	esac
-	credentials=${dsn%%@tcp(*}
-	address=${dsn#*@tcp(}
-	address=${address%%)*}
-	database=${dsn#*)/}
-	database=${database%%\?*}
-	user=${credentials%%:*}
-	if [ "$credentials" = "$user" ]; then
-		password=""
-	else
-		password=${credentials#*:}
-	fi
-	host=${address%%:*}
-	port=${address##*:}
-	if [ "$host" = "$address" ]; then
-		port=3306
-	fi
-	log "dumping database $database from $host:$port"
-	if MYSQL_PWD="$password" mysqldump --single-transaction --quick --skip-lock-tables \
-		-h "$host" -P "$port" -u "$user" "$database" >"$BACKUP_DIR/db.sql" 2>"$BACKUP_DIR/db-dump.err"; then
-		log "database dump written to $BACKUP_DIR/db.sql"
-	else
-		log "WARNING: the database dump failed, see $BACKUP_DIR/db-dump.err"
-		rm -f "$BACKUP_DIR/db.sql"
-	fi
-}
-dump_database
+dump_database || fail "the database backup failed; the running service was not touched"
+
+if [ "$BACKUP_ONLY" = "1" ]; then
+	log "backup finished, the running service was not touched"
+	log "current backup point: $BACKUP_DIR"
+	prune_rollback_points
+	exit 0
+fi
 
 # ---------------------------------------------------------------------------
 # Step 3: stop, replace atomically and start the new binary.
+# Every step reports its own failure, because a failure between the stop and
+# the start would otherwise leave the service down.
 # ---------------------------------------------------------------------------
 health_url() {
 	if [ -n "$HEALTH_URL" ]; then
@@ -257,9 +377,6 @@ rollback() {
 	fi
 }
 
-# Replace the running binary and start the service again. Every step reports
-# its own failure, because a failure between the stop and the start would
-# otherwise leave the service down.
 apply_new_binary() {
 	local staged
 	systemctl stop "$SERVICE" || return 1
@@ -301,16 +418,6 @@ fi
 # ---------------------------------------------------------------------------
 # Step 4: keep the newest KEEP rollback points and drop the older ones.
 # ---------------------------------------------------------------------------
-if [ "$KEEP" -gt 0 ]; then
-	mapfile -t rollback_dirs < <(find "$APP_DIR/rollback" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort)
-	if [ "${#rollback_dirs[@]}" -gt "$KEEP" ]; then
-		remove_count=$(( ${#rollback_dirs[@]} - KEEP ))
-		for ((i = 0; i < remove_count; i++)); do
-			log "removing the old rollback point ${rollback_dirs[$i]}"
-			rm -rf "${rollback_dirs[$i]}"
-		done
-	fi
-fi
-
 log "current rollback point: $BACKUP_DIR"
+prune_rollback_points
 exit 0
