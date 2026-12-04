@@ -1,26 +1,32 @@
 # Private deployment unit for the New API gateway.
 #
 # Install:
+#   sudo useradd --system --home-dir /opt/new-api --shell /usr/sbin/nologin newapi
+#   sudo chown -R newapi:newapi /opt/new-api/logs /opt/new-api/data
+#   sudo chown newapi:newapi /opt/new-api/.env && sudo chmod 0600 /opt/new-api/.env
 #   sudo cp deploy/new-api.service /etc/systemd/system/new-api.service
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now new-api
 #
 # The service reads its configuration from /opt/new-api/.env, which must be
-# owned by root and readable by the service account only.
+# owned by the service account and not readable by anyone else. The binary and
+# the rollback points stay owned by root: the service never writes them.
 [Unit]
 Description=New API - LLM gateway and token platform
-After=network-online.target
+After=network-online.target docker.service
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=ubuntu
-Group=ubuntu
+User=newapi
+Group=newapi
 WorkingDirectory=/opt/new-api
 EnvironmentFile=/opt/new-api/.env
 ExecStart=/opt/new-api/new-api --port 3000 --log-dir /opt/new-api/logs
 Restart=always
 RestartSec=5
+StandardOutput=append:/opt/new-api/logs/stdout.log
+StandardError=append:/opt/new-api/logs/stderr.log
 LimitNOFILE=65535
 NoNewPrivileges=true
 PrivateTmp=true
