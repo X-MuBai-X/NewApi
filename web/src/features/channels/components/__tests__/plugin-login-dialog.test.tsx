@@ -311,8 +311,14 @@ test('the redirect step finishes when the callback tab reports this channel', as
   const sender = new BroadcastChannel(PLUGIN_LOGIN_BROADCAST_CHANNEL)
   try {
     sender.postMessage({ channel_id: 8, step: done })
-    sender.postMessage({ channel_id: 7, step: done })
-    expect(await within(dialog).findByText('Logged in')).toBeVisible()
+    // BroadcastChannel has no acknowledgement: a message that is sent before
+    // the dialog opened the channel is lost. The sender repeats the message
+    // until the dialog reacts, so the test does not depend on the order of
+    // the effects that subscribe to the channel.
+    await vi.waitFor(() => {
+      sender.postMessage({ channel_id: 7, step: done })
+      expect(within(dialog).queryByText('Logged in')).toBeInTheDocument()
+    })
   } finally {
     sender.close()
   }
@@ -341,8 +347,13 @@ test('a callback the server rejects ends the login and offers a new one', async 
     await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
     expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument()
 
-    sender.postMessage({ state: 'flow-1', error: rejected })
-    const alert = await within(dialog).findByRole('alert')
+    // The message of this flow is repeated until the dialog reacts, because a
+    // message that is sent before the dialog opened the channel is lost.
+    await vi.waitFor(() => {
+      sender.postMessage({ state: 'flow-1', error: rejected })
+      expect(within(dialog).queryByRole('alert')).not.toBeNull()
+    })
+    const alert = within(dialog).getByRole('alert')
     expect(within(alert).getByText(rejected)).toBeVisible()
   } finally {
     sender.close()
