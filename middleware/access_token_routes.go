@@ -143,6 +143,21 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/subscription/admin/user_subscriptions/:id/invalidate": accessTokenScopeRule("billing:write"),
 	"DELETE /api/subscription/admin/user_subscriptions/:id":          accessTokenScopeRule("billing:write"),
 
+	// router/api-router.go: /api/daily_task
+	"GET /api/daily_task/status":               accessTokenScopeRule("wallet:read"),
+	"GET /api/daily_task/history":              accessTokenScopeRule("wallet:read"),
+	"GET /api/daily_task/rules":                accessTokenScopeRule("wallet:read"),
+	"GET /api/daily_task/admin/catalog":        accessTokenScopeRule("option:read"),
+	"GET /api/daily_task/admin/grants":         accessTokenScopeRule("option:read"),
+	"GET /api/daily_task/admin/overview":       accessTokenScopeRule("option:read"),
+	"GET /api/daily_task/admin/budgets":        accessTokenScopeRule("option:read"),
+	"GET /api/daily_task/admin/settings":       accessTokenScopeRule("option:read"),
+	"PUT /api/daily_task/admin/tasks/:task_id": accessTokenScopeRule("option:write"),
+	"POST /api/daily_task/admin/catalog/sync":  accessTokenScopeRule("option:write"),
+	"POST /api/daily_task/admin/cost/preview":  accessTokenScopeRule("option:read"),
+	"POST /api/daily_task/admin/invite/revoke": accessTokenScopeRule("option:write"),
+	"POST /api/daily_task/admin/cleanup":       accessTokenScopeRule("option:write"),
+
 	// router/api-router.go: /api/option
 	"GET /api/option/":                                           accessTokenScopeRule("option:read"),
 	"GET /api/option/request_policy":                             accessTokenScopeRule("option:read"),

@@ -41,6 +41,8 @@ var reservedRouteNamespaces = []string{
 	"/system-settings",
 	"/channels",
 	"/chat",
+	"/daily-task",
+	"/daily-task-admin",
 	"/dashboard",
 	"/errors",
 	"/keys",
