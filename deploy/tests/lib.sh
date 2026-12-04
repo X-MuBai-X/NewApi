@@ -152,8 +152,12 @@ derive_test_dsn() {
 }
 
 setup_test_database() {
-	local dsn
-	dsn=$(read_source_dsn) || die "no SQL_DSN found, set TEST_SQL_DSN or TEST_ENV_FILE"
+	local source dsn
+	source=$(read_source_dsn) || die "no SQL_DSN found, set TEST_SQL_DSN or TEST_ENV_FILE"
+	# The client is resolved from the derived DSN, so that it always names a
+	# database. A source DSN without one, which is what the CI uses, is
+	# accepted as well.
+	dsn=$(derive_test_dsn "$source") || die "the test DSN could not be derived from $source"
 	# shellcheck source=../../lib-db.sh
 	. "$DEPLOY_DIR/lib-db.sh"
 	resolve_db_client "$dsn" || die "no usable MySQL client for $dsn"

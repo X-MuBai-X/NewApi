@@ -64,7 +64,8 @@ jobs:
 
       - name: Run the regression suite
         env:
-          TEST_SQL_DSN: root:ci_upgrade_test_pw@tcp(127.0.0.1:3307)/
+          # The database name is replaced by the test database of the sandbox.
+          TEST_SQL_DSN: root:ci_upgrade_test_pw@tcp(127.0.0.1:3307)/mysql
         run: |
           sudo env \
             "TEST_SQL_DSN=${TEST_SQL_DSN}" \
