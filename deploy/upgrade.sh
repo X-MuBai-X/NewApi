@@ -153,6 +153,10 @@ while [ $# -gt 0 ]; do
 		BACKUP_ONLY=1
 		shift
 		;;
+	--dry-run)
+		DRY_RUN=1
+		shift
+		;;
 	-h | --help)
 		usage
 		exit 0
