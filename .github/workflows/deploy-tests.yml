@@ -1,0 +1,82 @@
+name: Deploy tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'deploy/**'
+      - '.github/workflows/deploy-tests.yml'
+  pull_request:
+    paths:
+      - 'deploy/**'
+      - '.github/workflows/deploy-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# The regression suite runs the real deployment scripts against a sandbox: a
+# temporary deployment directory, a stubbed systemctl, a stubbed curl and a
+# dedicated test database on the MySQL service container. The suite never
+# touches a running service.
+#
+# The service container publishes MySQL on port 3307, because the runner image
+# already runs its own MySQL on 3306. The dump client is forced to the one of
+# the container, whose version always matches the server: the mysqldump of the
+# runner is older and refuses to talk to a newer server.
+jobs:
+  upgrade-regression:
+    name: Upgrade script regression tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TEST_DB: new_api_upgrade_selftest
+      DB_CLIENT_FORCE: docker
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ci_upgrade_test_pw
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pci_upgrade_test_pw"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=20
+          --health-start-period=30s
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - name: Show the database container
+        run: |
+          docker ps --format '{{.Names}} {{.Ports}}'
+          container=$(docker ps --filter publish=3307 --format '{{.Names}}' | head -n 1)
+          echo "container: ${container:-none}"
+          if [ -n "$container" ]; then
+            docker port "$container"
+          fi
+
+      - name: Run the regression suite
+        env:
+          TEST_SQL_DSN: root:ci_upgrade_test_pw@tcp(127.0.0.1:3307)/
+        run: |
+          sudo env \
+            "TEST_SQL_DSN=${TEST_SQL_DSN}" \
+            "TEST_DB=${TEST_DB}" \
+            "DB_CLIENT_FORCE=${DB_CLIENT_FORCE}" \
+            bash deploy/tests/run-tests.sh
+
+      - name: Report the databases of the service container
+        if: always()
+        run: |
+          container=$(docker ps --filter publish=3307 --format '{{.Names}}' | head -n 1)
+          if [ -n "$container" ]; then
+            docker exec "$container" mysql -uroot -pci_upgrade_test_pw \
+              -e 'show databases' 2>/dev/null || true
+          fi

@@ -22,6 +22,10 @@ DB_CLIENT_PASSWORD=""
 DB_CLIENT_DATABASE=""
 DB_CLIENT_DUMP_TOOL=""
 DB_CLIENT_QUERY_TOOL=""
+# DB_CLIENT_INTERNAL_PORT holds the port the database listens on inside the
+# container. It differs from the published port when the container maps a
+# different port on the host.
+DB_CLIENT_INTERNAL_PORT=""
 # DB_CLIENT_CHILD_PID holds the process id of the running client, so that a
 # signal handler can stop it before the scratch database is removed.
 DB_CLIENT_CHILD_PID=""
@@ -45,10 +49,61 @@ find_db_container() {
 	printf '%s\n' "$name"
 }
 
+# db_container_port returns the port the database listens on inside the
+# container that publishes the given host port. A container that maps 3307 on
+# the host to 3306 inside answers 3306 here.
+#
+# The lookup is the reverse of "docker port <container> <port>", because that
+# option takes the port inside the container and not the published one.
+db_container_port() {
+	local container=$1 host_port=$2 line cport hport
+	# docker port lists "<container port>/<proto> -> <ip>:<host port>"
+	while read -r line; do
+		case "$line" in
+		*'->'*) ;;
+		*) continue ;;
+		esac
+		cport=${line%%/*}
+		hport=${line##*:}
+		case "$cport" in
+		'' | *[!0-9]*) continue ;;
+		esac
+		case "$hport" in
+		'' | *[!0-9]*) continue ;;
+		esac
+		if [ "$hport" = "$host_port" ]; then
+			printf '%s\n' "$cport"
+			return 0
+		fi
+	done <<EOF
+$(docker port "$container" 2>/dev/null)
+EOF
+	# Fall back to the port table of the container itself.
+	while read -r cport hport; do
+		cport=${cport%%/*}
+		case "$cport" in
+		'' | *[!0-9]*) continue ;;
+		esac
+		case "$hport" in
+		'' | *[!0-9]*) continue ;;
+		esac
+		if [ "$hport" = "$host_port" ]; then
+			printf '%s\n' "$cport"
+			return 0
+		fi
+	done <<EOF
+$(docker inspect --format '{{range $p, $conf := .NetworkSettings.Ports}}{{$p}} {{range $conf}}{{.HostPort}} {{end}}{{end}}' "$container" 2>/dev/null)
+EOF
+	return 1
+}
+
 # resolve_db_client parses a MySQL DSN and decides which client takes the dump.
-# The container given in $DB_CONTAINER always wins.
+# The container given in $DB_CONTAINER always wins. $DB_CLIENT_FORCE pins the
+# choice to "local" or "docker", which keeps a client on the host from
+# talking to a newer server that it does not understand.
 resolve_db_client() {
 	local dsn=$1 credentials address host port user password database container
+	local forced=${DB_CLIENT_FORCE:-auto}
 
 	case "$dsn" in
 	*@tcp\(*)
@@ -85,29 +140,36 @@ resolve_db_client() {
 	DB_CLIENT_USER=$user
 	DB_CLIENT_PASSWORD=$password
 	DB_CLIENT_DATABASE=$database
+	DB_CLIENT_INTERNAL_PORT=""
 
 	if [ -n "${DB_CONTAINER:-}" ]; then
 		DB_CLIENT_MODE=docker
 		DB_CLIENT_CONTAINER=$DB_CONTAINER
 		DB_CLIENT_DUMP_TOOL=mysqldump
 		DB_CLIENT_QUERY_TOOL=mysql
+		DB_CLIENT_INTERNAL_PORT=$(db_container_port "$DB_CONTAINER" "$port") || DB_CLIENT_INTERNAL_PORT=""
 		return 0
 	fi
-	if command -v mysqldump >/dev/null 2>&1; then
-		DB_CLIENT_MODE=local
-		DB_CLIENT_DUMP_TOOL=mysqldump
-		if command -v mysql >/dev/null 2>&1; then
-			DB_CLIENT_QUERY_TOOL=mysql
+	if [ "$forced" != "docker" ]; then
+		if command -v mysqldump >/dev/null 2>&1; then
+			DB_CLIENT_MODE=local
+			DB_CLIENT_DUMP_TOOL=mysqldump
+			if command -v mysql >/dev/null 2>&1; then
+				DB_CLIENT_QUERY_TOOL=mysql
+			fi
+			return 0
 		fi
-		return 0
+		if command -v mariadb-dump >/dev/null 2>&1; then
+			DB_CLIENT_MODE=local
+			DB_CLIENT_DUMP_TOOL=mariadb-dump
+			if command -v mariadb >/dev/null 2>&1; then
+				DB_CLIENT_QUERY_TOOL=mariadb
+			fi
+			return 0
+		fi
 	fi
-	if command -v mariadb-dump >/dev/null 2>&1; then
-		DB_CLIENT_MODE=local
-		DB_CLIENT_DUMP_TOOL=mariadb-dump
-		if command -v mariadb >/dev/null 2>&1; then
-			DB_CLIENT_QUERY_TOOL=mariadb
-		fi
-		return 0
+	if [ "$forced" = "local" ]; then
+		return 1
 	fi
 	case "$host" in
 	127.0.0.1 | localhost | ::1)
@@ -116,6 +178,7 @@ resolve_db_client() {
 			DB_CLIENT_CONTAINER=$container
 			DB_CLIENT_DUMP_TOOL=mysqldump
 			DB_CLIENT_QUERY_TOOL=mysql
+			DB_CLIENT_INTERNAL_PORT=$(db_container_port "$container" "$port") || DB_CLIENT_INTERNAL_PORT=""
 			return 0
 		fi
 		;;
@@ -128,10 +191,11 @@ resolve_db_client() {
 # mysqldump does not know the option and refuses to start with it.
 write_client_defaults_file() {
 	local path=$1 with_timeout=${2:-no}
+	local port=${DB_CLIENT_INTERNAL_PORT:-$DB_CLIENT_PORT}
 	{
 		printf '[client]\n'
 		printf 'host=%s\n' "$DB_CLIENT_HOST"
-		printf 'port=%s\n' "$DB_CLIENT_PORT"
+		printf 'port=%s\n' "$port"
 		printf 'user=%s\n' "$DB_CLIENT_USER"
 		printf 'password=%s\n' "$DB_CLIENT_PASSWORD"
 		if [ "$with_timeout" = "yes" ]; then
