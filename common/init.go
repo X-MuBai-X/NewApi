@@ -12,21 +12,27 @@ import (
 	"strings"
 	"time"
 
+	"github.com/QuantumNous/new-api/config"
 	"github.com/QuantumNous/new-api/constant"
 )
 
 var (
-	Port         = flag.Int("port", 3000, "the listening port")
-	PrintVersion = flag.Bool("version", false, "print version and exit")
-	PrintHelp    = flag.Bool("help", false, "print help and exit")
-	LogDir       = flag.String("log-dir", "./logs", "specify the log directory")
+	Port             = flag.Int("port", 3000, "the listening port")
+	PrintVersion     = flag.Bool("version", false, "print version and exit")
+	PrintHelp        = flag.Bool("help", false, "print help and exit")
+	LogDir           = flag.String("log-dir", "./logs", "specify the log directory")
+	CheckConfig      = flag.Bool("check-config", false, "run the configuration preflight check and exit")
+	CheckConfigProbe = flag.Bool("check-config-probe", false, "include connectivity probes in the configuration preflight check")
 )
+
+// configProbeTimeout bounds one endpoint probe of the configuration preflight.
+const configProbeTimeout = 3 * time.Second
 
 func printHelp() {
 	fmt.Println("NewAPI(Based OneAPI) " + Version + " - The next-generation LLM gateway and AI asset management system supports multiple languages.")
 	fmt.Println("Original Project: OneAPI by JustSong - https://github.com/songquanpeng/one-api")
 	fmt.Println("Maintainer: QuantumNous - https://github.com/QuantumNous/new-api")
-	fmt.Println("Usage: newapi [--port <port>] [--log-dir <log directory>] [--version] [--help]")
+	fmt.Println("Usage: newapi [--port <port>] [--log-dir <log directory>] [--check-config [--check-config-probe]] [--version] [--help]")
 }
 
 func InitEnv() {
@@ -49,6 +55,25 @@ func InitEnv() {
 
 	DefaultLanguage = os.Getenv("DEFAULT_LANGUAGE")
 	SetLogLanguage(DefaultLanguage)
+
+	preflight := config.Preflight(config.Load())
+	if *CheckConfigProbe {
+		preflight.Checks = append(preflight.Checks, config.Probe(config.Load(), configProbeTimeout)...)
+	}
+	if *CheckConfig {
+		fmt.Println(preflight.Render())
+		if preflight.HasCritical() {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	if preflight.HasCritical() {
+		fmt.Fprint(os.Stderr, preflight.Render())
+		FatalLog(LogText("configuration preflight failed: %s; refusing to start with an incomplete configuration", preflight.Summary()))
+	}
+	for _, check := range preflight.BySeverity(config.SeverityWarning) {
+		SysLog(LogText("configuration preflight warning: %s", check.Key+": "+check.Message))
+	}
 
 	if os.Getenv("SESSION_SECRET") != "" {
 		ss := os.Getenv("SESSION_SECRET")
