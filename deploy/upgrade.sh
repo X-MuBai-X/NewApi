@@ -12,11 +12,14 @@
 #   2. the mysqldump of the MySQL container that publishes the database port,
 #      which always matches the server version
 # The dump is verified against the live database before the upgrade proceeds.
+# It is then restored into a scratch database by verify-backup.sh, so that the
+# upgrade only runs with a backup that is known to restore.
 #
 # Usage:
 #   ./upgrade.sh --binary /opt/new-api/new-api.new [--env-file /opt/new-api/.env]
 #                [--keep 5] [--service new-api] [--health-url http://127.0.0.1:3000/api/status]
 #                [--min-free-mb 2048] [--db-container <name>] [--skip-db-dump]
+#                [--skip-db-verify] [--db-verify-timeout <seconds>]
 #                [--backup-only] [--dry-run]
 #
 set -Eeuo pipefail
@@ -34,6 +37,8 @@ HEALTH_STREAK=${HEALTH_STREAK:-3}
 DRY_RUN=${DRY_RUN:-0}
 BACKUP_ONLY=${BACKUP_ONLY:-0}
 SKIP_DB_DUMP=${SKIP_DB_DUMP:-0}
+SKIP_DB_VERIFY=${SKIP_DB_VERIFY:-0}
+DB_VERIFY_TIMEOUT=${DB_VERIFY_TIMEOUT:-1800}
 DB_CONTAINER=${DB_CONTAINER:-}
 
 STAGE_DIR=""
@@ -91,6 +96,8 @@ Options:
   --min-free-mb <n>      the free disk space required on the deployment volume (default: 2048)
   --db-container <name>  the MySQL container to take the dump from (default: auto detect)
   --skip-db-dump         do not back up the database
+  --skip-db-verify       do not restore the database backup to verify it
+  --db-verify-timeout <n>  how long the restore verification may take, 0 disables the limit (default: 1800)
   --backup-only          write a backup point and verify it, without replacing the binary
   --dry-run              run the configuration preflight only, change nothing
 USAGE
@@ -134,6 +141,14 @@ while [ $# -gt 0 ]; do
 		SKIP_DB_DUMP=1
 		shift
 		;;
+	--skip-db-verify)
+		SKIP_DB_VERIFY=1
+		shift
+		;;
+	--db-verify-timeout)
+		DB_VERIFY_TIMEOUT=$2
+		shift 2
+		;;
 	--backup-only)
 		BACKUP_ONLY=1
 		shift
@@ -149,6 +164,11 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(id -u)" -eq 0 ] || fail "this script must run as root"
+case "$DB_VERIFY_TIMEOUT" in
+'' | *[!0-9]*)
+	fail "--db-verify-timeout must be a number of seconds"
+	;;
+esac
 [ -n "$ENV_FILE" ] || ENV_FILE=$APP_DIR/.env
 [ -f "$ENV_FILE" ] || fail "env file not found: $ENV_FILE"
 if [ "$BACKUP_ONLY" != "1" ] && [ "$DRY_RUN" != "1" ]; then
@@ -230,6 +250,58 @@ dump_database() {
 	return 0
 }
 
+# verify_database_backup restores the database backup into a scratch database
+# and compares it with the live database. The upgrade only continues when the
+# backup is known to restore, so that a broken backup can never reach the
+# rollback point of a running system.
+verify_database_backup() {
+	local dump="$BACKUP_DIR/db.sql" dump_kb free_kb need_kb status=0
+	local -a runner
+
+	if [ "$SKIP_DB_VERIFY" = "1" ]; then
+		log "the database restore verification was skipped on request"
+		return 0
+	fi
+	if [ "$SKIP_DB_DUMP" = "1" ]; then
+		log "no database backup was taken, the restore verification is skipped"
+		return 0
+	fi
+	if [ ! -f "$SCRIPT_DIR/verify-backup.sh" ]; then
+		fail "verify-backup.sh is missing next to this script ($SCRIPT_DIR); copy the whole deploy directory"
+	fi
+	if [ ! -s "$dump" ]; then
+		fail "the database backup $dump is missing or empty"
+	fi
+
+	# The restore writes a copy of the database next to the original one.
+	dump_kb=$(du -k "$dump" | cut -f1)
+	free_kb=$(df -Pk "$APP_DIR" | awk 'NR == 2 { print $4 }')
+	need_kb=$((dump_kb * 3 + 262144))
+	if [ "${free_kb:-0}" -lt "$need_kb" ]; then
+		fail "the database restore needs about ${need_kb}KB of free disk, ${free_kb:-0}KB are available on $APP_DIR"
+	fi
+
+	runner=(bash "$SCRIPT_DIR/verify-backup.sh" --backup-dir "$BACKUP_DIR" --env-file "$ENV_FILE")
+	if [ -n "$DB_CONTAINER" ]; then
+		runner+=(--db-container "$DB_CONTAINER")
+	fi
+	if [ "$DB_VERIFY_TIMEOUT" -gt 0 ] && command -v timeout >/dev/null 2>&1; then
+		runner=(timeout --signal TERM --kill-after 60 "$DB_VERIFY_TIMEOUT" "${runner[@]}")
+	fi
+
+	log "restoring the database backup to verify that it is complete"
+	if "${runner[@]}" 2>&1 | tee "$BACKUP_DIR/db-verify.log"; then
+		status=0
+	else
+		status=${PIPESTATUS[0]}
+	fi
+	if [ "$status" -ne 0 ]; then
+		fail "the database backup did not restore cleanly (exit $status); the running service was not touched"
+	fi
+	log "the database backup restores cleanly, the report is in $BACKUP_DIR/db-verify.log"
+	return 0
+}
+
 # prune_rollback_points keeps the newest KEEP backup points and drops the rest.
 prune_rollback_points() {
 	if [ "$KEEP" -le 0 ]; then
@@ -302,6 +374,7 @@ cp -a "$ENV_FILE" "$BACKUP_DIR/.env.old"
 log "backup written to $BACKUP_DIR"
 
 dump_database || fail "the database backup failed; the running service was not touched"
+verify_database_backup
 
 if [ "$BACKUP_ONLY" = "1" ]; then
 	log "backup finished, the running service was not touched"

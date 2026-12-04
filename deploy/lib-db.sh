@@ -124,16 +124,19 @@ resolve_db_client() {
 }
 
 # write_client_defaults_file writes the client defaults file of the resolved
-# database client.
+# database client. The connect timeout is only written for the mysql client:
+# mysqldump does not know the option and refuses to start with it.
 write_client_defaults_file() {
-	local path=$1
+	local path=$1 with_timeout=${2:-no}
 	{
 		printf '[client]\n'
 		printf 'host=%s\n' "$DB_CLIENT_HOST"
 		printf 'port=%s\n' "$DB_CLIENT_PORT"
 		printf 'user=%s\n' "$DB_CLIENT_USER"
 		printf 'password=%s\n' "$DB_CLIENT_PASSWORD"
-		printf 'connect-timeout=%s\n' "${DB_CLIENT_CONNECT_TIMEOUT:-10}"
+		if [ "$with_timeout" = "yes" ]; then
+			printf 'connect-timeout=%s\n' "${DB_CLIENT_CONNECT_TIMEOUT:-10}"
+		fi
 	} > "$path"
 	chmod 600 "$path"
 }
@@ -201,7 +204,7 @@ db_mysql_query() {
 	local query=$1 database=${2:-$DB_CLIENT_DATABASE} cnf status=0
 	[ -n "$DB_CLIENT_QUERY_TOOL" ] || return 1
 	cnf=$(mktemp /tmp/upgrade-query.XXXXXX.cnf)
-	write_client_defaults_file "$cnf"
+	write_client_defaults_file "$cnf" yes
 	if ! db_client_prepare "$cnf"; then
 		rm -f "$cnf"
 		return 1
@@ -224,7 +227,7 @@ db_mysql_exec() {
 	local statements=$1 database=${2:-$DB_CLIENT_DATABASE} cnf status=0
 	[ -n "$DB_CLIENT_QUERY_TOOL" ] || return 1
 	cnf=$(mktemp /tmp/upgrade-exec.XXXXXX.cnf)
-	write_client_defaults_file "$cnf"
+	write_client_defaults_file "$cnf" yes
 	if ! db_client_prepare "$cnf"; then
 		rm -f "$cnf"
 		return 1
@@ -247,7 +250,7 @@ db_restore() {
 	local dump=$1 database=$2 cnf status=0
 	[ -n "$DB_CLIENT_QUERY_TOOL" ] || return 1
 	cnf=$(mktemp /tmp/upgrade-restore.XXXXXX.cnf)
-	write_client_defaults_file "$cnf"
+	write_client_defaults_file "$cnf" yes
 	if ! db_client_prepare "$cnf"; then
 		rm -f "$cnf"
 		return 1
