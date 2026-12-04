@@ -22,6 +22,9 @@ DB_CLIENT_PASSWORD=""
 DB_CLIENT_DATABASE=""
 DB_CLIENT_DUMP_TOOL=""
 DB_CLIENT_QUERY_TOOL=""
+# DB_CLIENT_CHILD_PID holds the process id of the running client, so that a
+# signal handler can stop it before the scratch database is removed.
+DB_CLIENT_CHILD_PID=""
 
 MYSQLDUMP_FLAGS="--single-transaction --quick --skip-lock-tables --no-tablespaces --set-gtid-purged=OFF --default-character-set=utf8mb4 --routines --triggers --events --hex-blob"
 
@@ -130,6 +133,7 @@ write_client_defaults_file() {
 		printf 'port=%s\n' "$DB_CLIENT_PORT"
 		printf 'user=%s\n' "$DB_CLIENT_USER"
 		printf 'password=%s\n' "$DB_CLIENT_PASSWORD"
+		printf 'connect-timeout=%s\n' "${DB_CLIENT_CONNECT_TIMEOUT:-10}"
 	} > "$path"
 	chmod 600 "$path"
 }
@@ -155,6 +159,16 @@ db_client_release() {
 	return 0
 }
 
+# db_wait_client waits for a client process that was started in the
+# background. Running the client in the background lets a signal interrupt the
+# wait right away instead of after the client finished on its own.
+db_wait_client() {
+	local status=0
+	wait "$DB_CLIENT_CHILD_PID" || status=$?
+	DB_CLIENT_CHILD_PID=""
+	return $status
+}
+
 # db_mysqldump writes a consistent dump of the database to the given file.
 db_mysqldump() {
 	local out=$1 err="$1.err" cnf status=0
@@ -165,11 +179,13 @@ db_mysqldump() {
 		return 1
 	fi
 	if [ "$DB_CLIENT_MODE" = "local" ]; then
-		"$DB_CLIENT_DUMP_TOOL" --defaults-extra-file="$cnf" $MYSQLDUMP_FLAGS "$DB_CLIENT_DATABASE" > "$out" 2>"$err" || status=$?
+		"$DB_CLIENT_DUMP_TOOL" --defaults-extra-file="$cnf" $MYSQLDUMP_FLAGS "$DB_CLIENT_DATABASE" > "$out" 2>"$err" &
 	else
 		docker exec "$DB_CLIENT_CONTAINER" sh -c \
-			"$DB_CLIENT_DUMP_TOOL --defaults-extra-file=/tmp/upgrade-client.cnf $MYSQLDUMP_FLAGS '$DB_CLIENT_DATABASE'" > "$out" 2>"$err" || status=$?
+			"$DB_CLIENT_DUMP_TOOL --defaults-extra-file=/tmp/upgrade-client.cnf $MYSQLDUMP_FLAGS '$DB_CLIENT_DATABASE'" > "$out" 2>"$err" &
 	fi
+	DB_CLIENT_CHILD_PID=$!
+	db_wait_client || status=$?
 	db_client_release
 	rm -f "$cnf"
 	if [ $status -ne 0 ]; then
@@ -191,11 +207,13 @@ db_mysql_query() {
 		return 1
 	fi
 	if [ "$DB_CLIENT_MODE" = "local" ]; then
-		"$DB_CLIENT_QUERY_TOOL" --defaults-extra-file="$cnf" --batch --skip-column-names -e "$query" "$database" || status=$?
+		"$DB_CLIENT_QUERY_TOOL" --defaults-extra-file="$cnf" --batch --skip-column-names -e "$query" "$database" &
 	else
 		printf '%s;\n' "$query" | docker exec -i "$DB_CLIENT_CONTAINER" sh -c \
-			"$DB_CLIENT_QUERY_TOOL --defaults-extra-file=/tmp/upgrade-client.cnf --batch --skip-column-names '$database'" || status=$?
+			"$DB_CLIENT_QUERY_TOOL --defaults-extra-file=/tmp/upgrade-client.cnf --batch --skip-column-names '$database'" &
 	fi
+	DB_CLIENT_CHILD_PID=$!
+	db_wait_client || status=$?
 	db_client_release
 	rm -f "$cnf"
 	return $status
@@ -212,11 +230,13 @@ db_mysql_exec() {
 		return 1
 	fi
 	if [ "$DB_CLIENT_MODE" = "local" ]; then
-		"$DB_CLIENT_QUERY_TOOL" --defaults-extra-file="$cnf" --batch --skip-column-names -e "$statements" "$database" || status=$?
+		"$DB_CLIENT_QUERY_TOOL" --defaults-extra-file="$cnf" --batch --skip-column-names -e "$statements" "$database" &
 	else
 		printf '%s;\n' "$statements" | docker exec -i "$DB_CLIENT_CONTAINER" sh -c \
-			"$DB_CLIENT_QUERY_TOOL --defaults-extra-file=/tmp/upgrade-client.cnf --batch --skip-column-names '$database'" || status=$?
+			"$DB_CLIENT_QUERY_TOOL --defaults-extra-file=/tmp/upgrade-client.cnf --batch --skip-column-names '$database'" &
 	fi
+	DB_CLIENT_CHILD_PID=$!
+	db_wait_client || status=$?
 	db_client_release
 	rm -f "$cnf"
 	return $status
@@ -233,11 +253,13 @@ db_restore() {
 		return 1
 	fi
 	if [ "$DB_CLIENT_MODE" = "local" ]; then
-		"$DB_CLIENT_QUERY_TOOL" --defaults-extra-file="$cnf" --batch --skip-column-names "$database" < "$dump" || status=$?
+		"$DB_CLIENT_QUERY_TOOL" --defaults-extra-file="$cnf" --batch --skip-column-names "$database" < "$dump" &
 	else
 		docker exec -i "$DB_CLIENT_CONTAINER" sh -c \
-			"$DB_CLIENT_QUERY_TOOL --defaults-extra-file=/tmp/upgrade-client.cnf --batch --skip-column-names '$database'" < "$dump" || status=$?
+			"$DB_CLIENT_QUERY_TOOL --defaults-extra-file=/tmp/upgrade-client.cnf --batch --skip-column-names '$database'" < "$dump" &
 	fi
+	DB_CLIENT_CHILD_PID=$!
+	db_wait_client || status=$?
 	db_client_release
 	rm -f "$cnf"
 	return $status
