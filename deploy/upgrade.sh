@@ -207,9 +207,10 @@ health_url() {
 }
 
 http_code() {
-	local url=$1
+	local url=$1 code
 	if command -v curl >/dev/null 2>&1; then
-		curl -fsS -o /dev/null -w '%{http_code}' --max-time 5 "$url" 2>/dev/null || printf '000'
+		code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$url" 2>/dev/null) || true
+		printf '%s' "${code:-000}"
 	elif command -v wget >/dev/null 2>&1; then
 		if wget -q -T 5 -O /dev/null "$url" >/dev/null 2>&1; then
 			printf '200'
