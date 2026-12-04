@@ -2,9 +2,7 @@ package common
 
 import (
 	crand "crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -17,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -245,16 +242,19 @@ func GetTimeString() string {
 	return fmt.Sprintf("%s%09d", now.Format("20060102150405"), now.UnixNano()%1e9)
 }
 
-var requestIdPrefix = func() string {
-	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Path != "" {
-		h := sha256.Sum256([]byte(bi.Main.Path))
-		return hex.EncodeToString(h[:4])
-	}
-	return GetRandomString(8)
-}()
-
+// NewRequestId returns an identifier that stays unique across processes and
+// hosts. The audit trail stores it in a column with a unique index, so two
+// requests must never share one. UUIDv7 carries a millisecond timestamp and
+// random bits, which keeps the value ordered by creation time for the index
+// and removes the collision risk of a timestamp plus a random suffix.
 func NewRequestId() string {
-	return GetTimeString() + requestIdPrefix + GetRandomString(8)
+	id, err := uuid.NewV7()
+	if err != nil {
+		// crypto/rand does not fail on the supported platforms; a random
+		// identifier still keeps the request traceable when it does.
+		return uuid.NewString()
+	}
+	return id.String()
 }
 
 func Max(a int, b int) int {
