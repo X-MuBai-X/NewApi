@@ -38,16 +38,18 @@ func flushCompletedBuckets() {
 		}
 
 		err := model.UpsertPerfMetric(&model.PerfMetric{
-			ModelName:      k.model,
-			Group:          k.group,
-			BucketTs:       k.bucketTs,
-			RequestCount:   drained.requestCount,
-			SuccessCount:   drained.successCount,
-			TotalLatencyMs: drained.totalLatencyMs,
-			TtftSumMs:      drained.ttftSumMs,
-			TtftCount:      drained.ttftCount,
-			OutputTokens:   drained.outputTokens,
-			GenerationMs:   drained.generationMs,
+			ModelName:           k.model,
+			Group:               k.group,
+			ChannelId:           k.channelId,
+			BucketTs:            k.bucketTs,
+			RequestCount:        drained.requestCount,
+			SuccessCount:        drained.successCount,
+			TotalLatencyMs:      drained.totalLatencyMs,
+			TtftSumMs:           drained.ttftSumMs,
+			TtftCount:           drained.ttftCount,
+			OutputTokens:        drained.outputTokens,
+			GenerationMs:        drained.generationMs,
+			PerfMetricHistogram: histogramOf(drained),
 		})
 		if err != nil {
 			bucket.addCounters(drained)
@@ -77,7 +79,7 @@ func cleanupExpiredMetrics(retentionDays int) {
 }
 
 func redisCounters(values map[string]string) counters {
-	return counters{
+	result := counters{
 		requestCount:   parseRedisInt(values["req"]),
 		successCount:   parseRedisInt(values["ok"]),
 		totalLatencyMs: parseRedisInt(values["lat"]),
@@ -86,6 +88,15 @@ func redisCounters(values map[string]string) counters {
 		outputTokens:   parseRedisInt(values["out"]),
 		generationMs:   parseRedisInt(values["gen_ms"]),
 	}
+	for i := range model.PerfLatencyBoundsMs {
+		result.latencyLe[i] = parseRedisInt(values[redisLatencyField(i)])
+	}
+	result.latencyOverflow = parseRedisInt(values["lat_overflow"])
+	for i := range model.PerfTtftBoundsMs {
+		result.ttftLe[i] = parseRedisInt(values[redisTtftField(i)])
+	}
+	result.ttftOverflow = parseRedisInt(values["ttft_overflow"])
+	return result
 }
 
 func parseRedisInt(value string) int64 {

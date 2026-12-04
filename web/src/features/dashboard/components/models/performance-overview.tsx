@@ -111,6 +111,12 @@ export function PerformanceOverview() {
               tone='warning'
             />
             <InlineMetric
+              icon={Timer}
+              label={t('P95 latency')}
+              value={formatLatency(summary?.p95_latency_ms ?? 0)}
+              tone='warning'
+            />
+            <InlineMetric
               icon={Gauge}
               label={t('Throughput')}
               value={formatThroughput(summary?.avg_tps ?? 0)}

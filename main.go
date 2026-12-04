@@ -24,7 +24,9 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/pkg/metrics"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
+	"github.com/QuantumNous/new-api/pkg/tracing"
 	"github.com/QuantumNous/new-api/pkg/wsmanager"
 	"github.com/QuantumNous/new-api/relay"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
@@ -211,6 +213,20 @@ func main() {
 		common.SysError(common.LogText("start pyroscope error : %v", err))
 	}
 
+	shutdownTracing, err := tracing.Init(context.Background(), common.Version)
+	if err != nil {
+		common.SysError(common.LogText("failed to initialize tracing: %s", err.Error()))
+	} else if tracing.Enabled() {
+		common.SysLog(common.LogText("opentelemetry tracing enabled"))
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if shutdownErr := shutdownTracing(ctx); shutdownErr != nil {
+				common.SysError(common.LogText("failed to shutdown tracing: %s", shutdownErr.Error()))
+			}
+		}()
+	}
+
 	// Initialize HTTP server
 	server := gin.New()
 	if err := middleware.ConfigureTrustedProxies(server); err != nil {
@@ -223,6 +239,12 @@ func main() {
 	server.Use(middleware.RequestId())
 	server.Use(middleware.Version())
 	server.Use(middleware.I18n())
+	if tracing.Enabled() {
+		server.Use(tracing.Middleware())
+	}
+	if metrics.Enabled() {
+		server.Use(metrics.Middleware())
+	}
 	middleware.SetUpLogger(server)
 	InjectUmamiAnalytics()
 	InjectGoogleAnalytics()
@@ -232,6 +254,12 @@ func main() {
 		BuildFS:   buildFS,
 		IndexPage: indexPage,
 	})
+	// The metrics endpoint is only mounted when a token is configured, and it
+	// always requires that token, because it is reachable from the network.
+	if metrics.Enabled() {
+		server.GET(metrics.Path(), gin.WrapH(metrics.Handler()))
+		common.SysLog(common.LogText("prometheus metrics endpoint enabled at %s", metrics.Path()))
+	}
 	var port = os.Getenv("PORT")
 	if port == "" {
 		port = strconv.Itoa(*common.Port)

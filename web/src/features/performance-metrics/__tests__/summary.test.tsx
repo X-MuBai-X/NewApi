@@ -208,7 +208,58 @@ describe('server performance summaries', () => {
         <PerformanceHealthPanel />
       </QueryClientProvider>
     )
-    expect(screen.getAllByText('—')).toHaveLength(3)
+    expect(screen.getAllByText('—')).toHaveLength(4)
     expect(screen.queryByText('0.00%')).not.toBeInTheDocument()
+  })
+
+  it('shows the p95 latency and the per channel breakdown to administrators', async () => {
+    vi.spyOn(api, 'get').mockImplementation((url) =>
+      Promise.resolve({
+        data:
+          url === '/api/data/perf-metrics/channels'
+            ? {
+                success: true,
+                data: [
+                  {
+                    model_name: 'test-model',
+                    group: 'default',
+                    channel_id: 7,
+                    channel_name: 'DeepSeek 官方',
+                    request_count: 12,
+                    success_count: 11,
+                    avg_latency_ms: 1200,
+                    p50_latency_ms: 1000,
+                    p95_latency_ms: 3000,
+                    p99_latency_ms: 3000,
+                    avg_ttft_ms: 200,
+                    p50_ttft_ms: 100,
+                    p95_ttft_ms: 300,
+                    p99_ttft_ms: 300,
+                    success_rate: 91.67,
+                    avg_tps: 5,
+                  },
+                ],
+              }
+            : {
+                success: true,
+                data: {
+                  summary: { ...summary, p95_latency_ms: 3000 },
+                  models: groups.map((group) => ({
+                    ...group,
+                    model_name: group.group,
+                  })),
+                },
+              },
+      })
+    )
+    render(
+      <QueryClientProvider client={client}>
+        <PerformanceHealthPanel />
+      </QueryClientProvider>
+    )
+    expect(await screen.findByText('P95 latency')).toBeVisible()
+    expect(await screen.findByText('DeepSeek 官方')).toBeVisible()
+    expect(screen.getByText('91.67%')).toBeVisible()
+    expect((await screen.findAllByText('3.00s')).length).toBeGreaterThan(0)
   })
 })

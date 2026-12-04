@@ -174,7 +174,7 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
 
   return (
     <div className='flex flex-col gap-4'>
-      <div className='grid grid-cols-1 gap-2 sm:grid-cols-3'>
+      <div className='grid grid-cols-1 gap-2 sm:grid-cols-4'>
         <StatCard
           icon={Timer}
           label='TPS'
@@ -185,6 +185,12 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
           icon={Timer}
           label={t('Average latency')}
           value={formatLatency(avgLatency)}
+        />
+        <StatCard
+          icon={Timer}
+          label={t('P95 latency')}
+          value={formatLatency(summary?.p95_latency_ms ?? 0)}
+          hint={t('95% of the requests answered faster')}
         />
         <StatCard
           icon={HeartPulse}

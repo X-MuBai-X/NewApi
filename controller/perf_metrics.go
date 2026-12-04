@@ -63,6 +63,38 @@ func getPerfMetricsSummary(c *gin.Context, groups []string) {
 	})
 }
 
+// GetDashboardPerfMetricsChannels reports the performance of every channel
+// that served the window. It carries the request counters, so it stays out of
+// the public pricing payload.
+func GetDashboardPerfMetricsChannels(c *gin.Context) {
+	hours := 24
+	if rawHours := c.Query("hours"); rawHours != "" {
+		if parsed, err := strconv.Atoi(rawHours); err == nil {
+			hours = parsed
+		}
+	}
+
+	groups := append(lo.Keys(ratio_setting.GetGroupRatioCopy()), "auto")
+	channels, err := perfmetrics.QueryChannels(perfmetrics.QueryParams{
+		Model:         c.Query("model"),
+		Group:         c.Query("group"),
+		Hours:         hours,
+		AllowedGroups: groups,
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"message": err.Error(),
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    channels,
+	})
+}
+
 func GetPerfMetrics(c *gin.Context) {
 	modelName := c.Query("model")
 	if modelName == "" {

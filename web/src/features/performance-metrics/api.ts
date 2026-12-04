@@ -18,7 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
 
-import type { PerformanceMetricsData, PerfSummaryAllData } from './types'
+import type {
+  PerformanceMetricsData,
+  PerfChannelsData,
+  PerfSummaryAllData,
+} from './types'
 
 export async function getDashboardPerfMetricsSummary(
   hours = 24
@@ -52,6 +56,18 @@ export async function getPerfMetrics(
       model: modelName,
       hours,
     },
+  })
+  return res.data
+}
+
+// getDashboardPerfMetricsChannels reads the administrator channel breakdown.
+// It carries the request counters, so it is not part of the public payload.
+export async function getDashboardPerfMetricsChannels(
+  hours = 24,
+  model?: string
+): Promise<PerfChannelsData> {
+  const res = await api.get<PerfChannelsData>('/api/data/perf-metrics/channels', {
+    params: { hours, model },
   })
   return res.data
 }

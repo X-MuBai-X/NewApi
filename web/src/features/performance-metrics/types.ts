@@ -18,6 +18,14 @@ For commercial licensing, please contact support@quantumnous.com
 */
 export type PerformanceSummary = {
   avg_latency_ms: number
+  // The percentiles are optional so an older backend without the latency
+  // histogram keeps working.
+  p50_latency_ms?: number
+  p95_latency_ms?: number
+  p99_latency_ms?: number
+  p50_ttft_ms?: number
+  p95_ttft_ms?: number
+  p99_ttft_ms?: number
   success_rate: number
   avg_tps: number
 }
@@ -26,6 +34,9 @@ export type PerformanceSeriesPoint = {
   ts: number
   avg_ttft_ms: number
   avg_latency_ms: number
+  p50_latency_ms?: number
+  p95_latency_ms?: number
+  p99_latency_ms?: number
   success_rate: number
   avg_tps: number
 }
@@ -34,6 +45,9 @@ export type PerformanceGroup = {
   group: string
   avg_ttft_ms: number
   avg_latency_ms: number
+  p50_latency_ms?: number
+  p95_latency_ms?: number
+  p99_latency_ms?: number
   success_rate: number
   avg_tps: number
   series: PerformanceSeriesPoint[]
@@ -58,10 +72,42 @@ export type SuccessRatePoint = { ts: number; success_rate: number }
 export type PerfModelSummary = {
   model_name: string
   avg_latency_ms: number
+  p50_latency_ms?: number
+  p95_latency_ms?: number
+  p99_latency_ms?: number
+  avg_ttft_ms?: number
+  p50_ttft_ms?: number
+  p95_ttft_ms?: number
+  p99_ttft_ms?: number
   success_rate: number
   avg_tps: number
   recent_success_series?: SuccessRatePoint[]
   request_count?: number
+}
+
+export type PerfChannelSummary = {
+  model_name: string
+  group: string
+  channel_id: number
+  channel_name?: string
+  request_count: number
+  success_count: number
+  avg_latency_ms: number
+  p50_latency_ms: number
+  p95_latency_ms: number
+  p99_latency_ms: number
+  avg_ttft_ms: number
+  p50_ttft_ms: number
+  p95_ttft_ms: number
+  p99_ttft_ms: number
+  success_rate: number
+  avg_tps: number
+}
+
+export type PerfChannelsData = {
+  success: boolean
+  message?: string
+  data: PerfChannelSummary[]
 }
 
 export type PerfSummaryAllData = {

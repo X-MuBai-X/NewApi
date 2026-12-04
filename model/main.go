@@ -387,6 +387,9 @@ func migrateDB() error {
 	if err != nil {
 		return err
 	}
+	if err := migratePerfMetricIndexes(); err != nil {
+		return err
+	}
 	if err := InitializeUserAuthVersions(); err != nil {
 		return err
 	}
@@ -594,6 +597,24 @@ PRIMARY KEY (` + "`id`" + `)
 			return err
 		}
 	}
+	return nil
+}
+
+// migratePerfMetricIndexes drops the unique key that predates the channel
+// dimension. AutoMigrate creates the new (model_name, group, channel_id,
+// bucket_ts) key, but the legacy one would keep rejecting a second channel's
+// row for the same bucket.
+func migratePerfMetricIndexes() error {
+	if !DB.Migrator().HasTable(&PerfMetric{}) {
+		return nil
+	}
+	if !DB.Migrator().HasIndex(&PerfMetric{}, PerfMetricLegacyUniqueIndex) {
+		return nil
+	}
+	if err := DB.Migrator().DropIndex(&PerfMetric{}, PerfMetricLegacyUniqueIndex); err != nil {
+		return fmt.Errorf("drop legacy perf metric index %s: %w", PerfMetricLegacyUniqueIndex, err)
+	}
+	common.SysLog(common.LogText("dropped legacy perf metric index %s", PerfMetricLegacyUniqueIndex))
 	return nil
 }
 

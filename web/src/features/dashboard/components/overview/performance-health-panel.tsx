@@ -23,7 +23,10 @@ import { useTranslation } from 'react-i18next'
 
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
-import { getDashboardPerfMetricsSummary } from '@/features/performance-metrics/api'
+import {
+  getDashboardPerfMetricsChannels,
+  getDashboardPerfMetricsSummary,
+} from '@/features/performance-metrics/api'
 import {
   formatLatency,
   formatThroughput,
@@ -36,6 +39,7 @@ import { cn } from '@/lib/utils'
 
 const PERFORMANCE_WINDOW_HOURS = 24
 const TOP_MODEL_LIMIT = 6
+const TOP_CHANNEL_LIMIT = 8
 
 export function PerformanceHealthPanel() {
   const { t } = useTranslation()
@@ -48,15 +52,35 @@ export function PerformanceHealthPanel() {
     staleTime: 60 * 1000,
     retry: false,
   })
+  const channelsQuery = useQuery({
+    queryKey: ['dashboard-perf-metrics-channels', PERFORMANCE_WINDOW_HOURS],
+    queryFn: async () =>
+      requireServerSuccess(
+        await getDashboardPerfMetricsChannels(PERFORMANCE_WINDOW_HOURS)
+      ),
+    staleTime: 60 * 1000,
+    retry: false,
+  })
 
   const models = useMemo(
     () => metricsQuery.data?.data.models ?? [],
     [metricsQuery.data]
   )
+  const channels = useMemo(() => {
+    const payload = channelsQuery.data?.data
+    return Array.isArray(payload) ? payload : []
+  }, [channelsQuery.data])
 
   const summary = metricsQuery.data?.data.summary
 
   const topModels = useMemo(() => models.slice(0, TOP_MODEL_LIMIT), [models])
+  const topChannels = useMemo(
+    () =>
+      [...channels]
+        .sort((a, b) => b.request_count - a.request_count)
+        .slice(0, TOP_CHANNEL_LIMIT),
+    [channels]
+  )
   const loading = metricsQuery.isLoading
   const hasData = models.length > 0
 
@@ -73,7 +97,7 @@ export function PerformanceHealthPanel() {
       </div>
 
       <div className='space-y-3 p-4 sm:p-5'>
-        <div className='grid grid-cols-3 gap-2'>
+        <div className='grid grid-cols-2 gap-2 sm:grid-cols-4'>
           <MetricCell
             icon={HeartPulse}
             label={t('Success rate')}
@@ -88,6 +112,13 @@ export function PerformanceHealthPanel() {
             icon={Timer}
             label={t('Average latency')}
             value={formatLatency(summary?.avg_latency_ms ?? 0)}
+            loading={loading}
+            tone='warning'
+          />
+          <MetricCell
+            icon={Timer}
+            label={t('P95 latency')}
+            value={formatLatency(summary?.p95_latency_ms ?? 0)}
             loading={loading}
             tone='warning'
           />
@@ -143,6 +174,51 @@ export function PerformanceHealthPanel() {
               </div>
             </div>
           )
+        )}
+
+        {topChannels.length > 0 && (
+          <div>
+            <span className='text-muted-foreground mb-1 block text-[11px] font-medium'>
+              {t('Channel health')}
+            </span>
+            <div className='grid grid-cols-1 gap-x-4 sm:grid-cols-2'>
+              {topChannels.map((channel) => (
+                <div
+                  key={`${channel.model_name}:${channel.group}:${channel.channel_id}`}
+                  className='flex items-center justify-between gap-2 rounded px-1.5 py-1'
+                >
+                  <span className='min-w-0 flex-1 truncate text-[11px]'>
+                    <span className='font-mono'>
+                      {channel.channel_name || `#${channel.channel_id}`}
+                    </span>
+                    <span className='text-muted-foreground ml-1 font-mono'>
+                      {channel.model_name}
+                    </span>
+                  </span>
+                  <span className='inline-flex shrink-0 items-center gap-2'>
+                    <span className='font-mono text-[11px] tabular-nums'>
+                      {formatLatency(channel.p95_latency_ms)}
+                    </span>
+                    <span
+                      className={cn(
+                        'size-1.5 rounded-full',
+                        getSuccessRateDotClass(channel.success_rate)
+                      )}
+                      aria-hidden='true'
+                    />
+                    <span
+                      className={cn(
+                        'font-mono text-[11px] font-semibold tabular-nums',
+                        getSuccessRateTextClass(channel.success_rate)
+                      )}
+                    >
+                      {formatUptimePct(channel.success_rate)}
+                    </span>
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
         )}
       </div>
     </section>

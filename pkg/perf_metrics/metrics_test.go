@@ -141,11 +141,12 @@ func TestRecordTaskResultSamplesTerminalTasks(t *testing.T) {
 
 	assert.Equal(t, map[bucketKey]counters{
 		{model: "video-model", group: "a"}: {
-			requestCount:   2,
-			successCount:   1,
-			totalLatencyMs: 180000,
-			outputTokens:   5000,
-			generationMs:   100000,
+			requestCount:    2,
+			successCount:    1,
+			totalLatencyMs:  180000,
+			outputTokens:    5000,
+			generationMs:    100000,
+			latencyOverflow: 2,
 		},
 	}, mergedHotBuckets())
 }
@@ -164,13 +165,11 @@ func TestRecordImmediateTaskResultSamplesSuccessOnly(t *testing.T) {
 	require.Len(t, merged, 1)
 	got := merged[bucketKey{model: "image-model", group: "a"}]
 	assert.GreaterOrEqual(t, got.totalLatencyMs, int64(2000))
-	assert.Equal(t, counters{
-		requestCount:   1,
-		successCount:   1,
-		totalLatencyMs: got.totalLatencyMs,
-		outputTokens:   4096,
-		generationMs:   got.totalLatencyMs,
-	}, got)
+	assert.Equal(t, int64(1), got.requestCount)
+	assert.Equal(t, int64(1), got.successCount)
+	assert.Equal(t, int64(4096), got.outputTokens)
+	assert.Equal(t, got.totalLatencyMs, got.generationMs)
+	assert.Equal(t, int64(1), latencyPopulation(got))
 }
 
 func mergedHotBuckets() map[bucketKey]counters {
@@ -248,7 +247,7 @@ func TestPerformanceAggregationAndFlush(t *testing.T) {
 			before, err := Query(QueryParams{Model: "test-model", Hours: 24, AllowedGroups: groups})
 			require.NoError(t, err)
 			require.NotNil(t, before.Summary)
-			assert.Equal(t, Summary{SuccessRate: 99.01, AvgLatencyMs: 1009, AvgTps: 5}, *before.Summary)
+			assert.Equal(t, Summary{SuccessRate: 99.01, AvgLatencyMs: 1009, P50LatencyMs: 3000, P95LatencyMs: 3000, P99LatencyMs: 3000, AvgTps: 5}, *before.Summary)
 			assert.Equal(t, start, before.WindowStart)
 			require.Len(t, before.Series, 1)
 			assert.Equal(t, hour, before.Series[0].Ts)
