@@ -27,6 +27,7 @@ DRY_RUN=${DRY_RUN:-0}
 
 STAGE_DIR=""
 BACKUP_DIR=""
+UPGRADE_IN_PROGRESS=0
 
 log() {
 	printf '[upgrade] %s\n' "$*"
@@ -43,6 +44,18 @@ cleanup() {
 	fi
 }
 trap cleanup EXIT
+
+# Roll back when an unexpected error interrupts the upgrade.
+on_error() {
+	local exit_code=$?
+	trap - ERR
+	if [ "$UPGRADE_IN_PROGRESS" = "1" ]; then
+		printf '[upgrade] ERROR: unexpected failure (exit %s), rolling back\n' "$exit_code" >&2
+		rollback
+	fi
+	exit "$exit_code"
+}
+trap on_error ERR
 
 usage() {
 	sed -n '3,14p' "$0"
@@ -143,7 +156,7 @@ dump_database() {
 		log "mysqldump is not installed, skipping the database dump"
 		return 0
 	fi
-	dsn=$(grep -E '^[[:space:]]*SQL_DSN=' "$ENV_FILE" | tail -n 1 | cut -d= -f2- | tr -d '"'"'"'')
+	dsn=$(grep -E '^[[:space:]]*SQL_DSN=' "$ENV_FILE" 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d "\"'" || true)
 	case "$dsn" in
 	*@tcp\(*)
 		;;
@@ -188,7 +201,7 @@ health_url() {
 		return
 	fi
 	local port
-	port=$(grep -E '^[[:space:]]*PORT=' "$ENV_FILE" | tail -n 1 | cut -d= -f2- | tr -d '"'"'"' ')
+	port=$(grep -E '^[[:space:]]*PORT=' "$ENV_FILE" 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d " '" || true)
 	port=${port:-3000}
 	printf 'http://127.0.0.1:%s/api/status' "$port"
 }
@@ -231,6 +244,7 @@ wait_healthy() {
 
 rollback() {
 	log "rolling back to the backup in $BACKUP_DIR"
+	UPGRADE_IN_PROGRESS=0
 	systemctl stop "$SERVICE" || true
 	install -m 0755 "$BACKUP_DIR/new-api.old" "$APP_DIR/new-api"
 	cp -p "$BACKUP_DIR/.env.old" "$ENV_FILE"
@@ -242,16 +256,29 @@ rollback() {
 	fi
 }
 
-log "stopping $SERVICE"
-systemctl stop "$SERVICE"
+# Replace the running binary and start the service again. Every step reports
+# its own failure, because a failure between the stop and the start would
+# otherwise leave the service down.
+apply_new_binary() {
+	local staged
+	systemctl stop "$SERVICE" || return 1
+	staged="$APP_DIR/.new-api.upgrade.$$"
+	install -m 0755 "$NEW_BINARY" "$staged" || {
+		rm -f "$staged"
+		return 1
+	}
+	mv -f "$staged" "$APP_DIR/new-api" || {
+		rm -f "$staged"
+		return 1
+	}
+	log "new binary installed"
+	systemctl start "$SERVICE" || return 1
+	log "service started"
+}
 
-install -m 0755 "$NEW_BINARY" "$APP_DIR/new-api.new"
-mv -f "$APP_DIR/new-api.new" "$APP_DIR/new-api"
-log "new binary installed"
-
-log "starting $SERVICE"
-if ! systemctl start "$SERVICE"; then
-	log "the service failed to start, rolling back"
+UPGRADE_IN_PROGRESS=1
+if ! apply_new_binary; then
+	log "the upgrade step failed, rolling back"
 	rollback
 	fail "upgrade failed, the previous version was restored"
 fi
@@ -261,18 +288,25 @@ if ! wait_healthy; then
 	rollback
 	fail "upgrade failed, the previous version was restored"
 fi
+UPGRADE_IN_PROGRESS=0
 
 log "upgrade finished, $SERVICE is serving traffic"
+
+if [ "$NEW_BINARY" = "$APP_DIR/new-api.new" ]; then
+	rm -f "$NEW_BINARY"
+	log "removed the staged binary $NEW_BINARY"
+fi
 
 # ---------------------------------------------------------------------------
 # Step 4: keep the newest KEEP rollback points and drop the older ones.
 # ---------------------------------------------------------------------------
 if [ "$KEEP" -gt 0 ]; then
-	old_count=$(find "$APP_DIR/rollback" -mindepth 1 -maxdepth 1 -type d | wc -l)
-	if [ "$old_count" -gt "$KEEP" ]; then
-		find "$APP_DIR/rollback" -mindepth 1 -maxdepth 1 -type d | sort | head -n "$((old_count - KEEP))" | while read -r old; do
-			log "removing the old rollback point $old"
-			rm -rf "$old"
+	mapfile -t rollback_dirs < <(find "$APP_DIR/rollback" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort)
+	if [ "${#rollback_dirs[@]}" -gt "$KEEP" ]; then
+		remove_count=$(( ${#rollback_dirs[@]} - KEEP ))
+		for ((i = 0; i < remove_count; i++)); do
+			log "removing the old rollback point ${rollback_dirs[$i]}"
+			rm -rf "${rollback_dirs[$i]}"
 		done
 	fi
 fi
