@@ -27,6 +27,7 @@ import {
   calculateStripeAmount,
   calculateWaffoAmount,
   calculateWaffoPancakeAmount,
+  getUserBillingHistory,
   requestPayment,
   requestStripePayment,
   isApiSuccess,
@@ -35,8 +36,11 @@ import {
   isStripePayment,
   isWaffoPayment,
   isWaffoPancakePayment,
+  closePaymentWindow,
+  openPaymentWindow,
   submitPaymentForm,
 } from '../lib'
+import { watchPaymentOrder } from '../lib/payment-status'
 import type { AmountRequest, AmountResponse } from '../types'
 
 // ============================================================================
@@ -81,7 +85,13 @@ export async function requestPaymentAmount(
   return Number.parseFloat(response.data)
 }
 
-export function usePayment() {
+export interface UsePaymentOptions {
+  /** Called once the order reached the successful state, e.g. to refresh the balance. */
+  onPaymentSuccess?: () => void | Promise<void>
+}
+
+export function usePayment(options: UsePaymentOptions = {}) {
+  const onPaymentSuccess = options.onPaymentSuccess
   const [amount, setAmount] = useState<number>(0)
   const [calculating, setCalculating] = useState(false)
   const [processing, setProcessing] = useState(false)
@@ -107,14 +117,60 @@ export function usePayment() {
     []
   )
 
+  // Watch the order after the payment page was opened: the gateway only
+  // answers with a plain "success" text, so the order list is the only place
+  // that tells us whether the payment was really credited.
+  const watchPaymentCompletion = useCallback(
+    (params: Record<string, unknown>, paymentWindow: Window | null) => {
+      const tradeNo =
+        typeof params.out_trade_no === 'string' ? params.out_trade_no : ''
+      if (!tradeNo) {
+        closePaymentWindow(paymentWindow)
+        return
+      }
+      const handle = watchPaymentOrder({
+        tradeNo,
+        fetchOrders: async () => {
+          const response = await getUserBillingHistory(1, 20)
+          if (!response.success) {
+            return []
+          }
+          return response.data?.items ?? []
+        },
+      })
+      void handle.done.then(async (status) => {
+        if (status === 'success') {
+          // The order is credited, so the payment page is not needed anymore.
+          closePaymentWindow(paymentWindow)
+          toast.success(i18next.t('Payment successful'))
+          await onPaymentSuccess?.()
+          return
+        }
+        // A failed or unfinished payment keeps its page: the user may still
+        // retry in the payment window.
+        if (status === 'unknown') {
+          toast.error(i18next.t('Payment timed out'))
+          return
+        }
+        toast.error(i18next.t('Payment failed'))
+      })
+    },
+    [onPaymentSuccess]
+  )
+
   // Process payment
   const processPayment = useCallback(
     async (topupAmount: number, paymentType: string) => {
+      const isStripe = isStripePayment(paymentType)
+      const amount = Math.floor(topupAmount)
+
+      // The payment window must be opened during the click gesture, so it has
+      // to happen before the first await. When the popup is blocked we fall
+      // back to the plain new tab behaviour.
+      const paymentWindow = isStripe ? null : openPaymentWindow()
+
       try {
         setProcessing(true)
-
-        const isStripe = isStripePayment(paymentType)
-        const amount = Math.floor(topupAmount)
 
         const response = isStripe
           ? await requestStripePayment({
@@ -127,6 +183,7 @@ export function usePayment() {
             })
 
         if (!isApiSuccess(response)) {
+          closePaymentWindow(paymentWindow)
           handleServerError(response, i18next.t('Payment request failed'))
           return false
         }
@@ -142,21 +199,24 @@ export function usePayment() {
         if (!isStripe && response.data) {
           const url = (response as unknown as { url?: string }).url
           if (url) {
-            submitPaymentForm(url, response.data)
+            submitPaymentForm(url, response.data, paymentWindow)
             toast.success(i18next.t('Redirecting to payment page...'))
+            watchPaymentCompletion(response.data, paymentWindow)
             return true
           }
         }
 
+        closePaymentWindow(paymentWindow)
         return false
       } catch (error) {
+        closePaymentWindow(paymentWindow)
         handleServerError(error, i18next.t('Payment request failed'))
         return false
       } finally {
         setProcessing(false)
       }
     },
-    []
+    [watchPaymentCompletion]
   )
 
   return {

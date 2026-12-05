@@ -57,33 +57,102 @@ function isSafariBrowser(): boolean {
 }
 
 /**
+ * Name of the window that hosts the payment page. Keeping a stable name lets
+ * the payment form target it and lets us close it once the order is confirmed.
+ */
+export const PAYMENT_WINDOW_NAME = 'newapi_payment_window'
+
+/**
+ * Open the payment page in a dedicated window so the caller can close it once
+ * the order is confirmed.
+ *
+ * Must be called synchronously inside the click handler that starts the
+ * payment: browsers only allow window.open during a user gesture. Returns
+ * null when the popup is blocked or when the browser has to keep the payment
+ * in the current tab (Safari).
+ */
+export function openPaymentWindow(): Window | null {
+  if (isSafariBrowser()) {
+    return null
+  }
+  return window.open('', PAYMENT_WINDOW_NAME)
+}
+
+/**
+ * Close the window opened by openPaymentWindow, if it is still open.
+ */
+export function closePaymentWindow(paymentWindow: Window | null): void {
+  if (!paymentWindow) {
+    return
+  }
+  try {
+    paymentWindow.close()
+  } catch {
+    // The user already closed the payment window, nothing to do.
+  }
+}
+
+/**
+ * Resolve the document that has to host the payment form.
+ *
+ * The form is placed inside the payment window itself instead of only
+ * pointing at it by name: a form that merely targets a named window is not
+ * guaranteed to be posted there, and browsers then navigate a fresh tab to
+ * the payment url without any of the payment parameters.
+ */
+function resolvePaymentHostDocument(
+  paymentWindow: Window | null
+): Document | null {
+  if (!paymentWindow) {
+    return null
+  }
+  try {
+    const hostDocument = paymentWindow.document
+    if (!hostDocument || !hostDocument.body) {
+      return null
+    }
+    return hostDocument
+  } catch {
+    // The payment window is on another origin, so it cannot be written to.
+    return null
+  }
+}
+
+/**
  * Submit payment form (for non-Stripe payments)
  */
 export function submitPaymentForm(
   url: string,
-  params: Record<string, unknown>
+  params: Record<string, unknown>,
+  paymentWindow: Window | null = null
 ): void {
-  const form = document.createElement('form')
+  const hostDocument = resolvePaymentHostDocument(paymentWindow)
+  const ownerDocument = hostDocument ?? document
+
+  const form = ownerDocument.createElement('form')
   form.action = url
   form.method = 'POST'
 
-  // Don't open in new tab for Safari
-  if (!isSafariBrowser()) {
+  // Without a payment window we have to fall back to a new tab, or to the
+  // current tab on Safari, where popups are unreliable.
+  if (!hostDocument && !isSafariBrowser()) {
     form.target = '_blank'
   }
 
   // Add form parameters
   Object.entries(params).forEach(([key, value]) => {
-    const input = document.createElement('input')
+    const input = ownerDocument.createElement('input')
     input.type = 'hidden'
     input.name = key
     input.value = String(value)
     form.appendChild(input)
   })
 
-  document.body.appendChild(form)
+  ownerDocument.body.appendChild(form)
   form.submit()
-  document.body.removeChild(form)
+  if (!hostDocument) {
+    ownerDocument.body.removeChild(form)
+  }
 }
 
 /**
